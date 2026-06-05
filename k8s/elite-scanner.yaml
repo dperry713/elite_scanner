@@ -1,0 +1,225 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: elite-scanner-config
+  namespace: default
+data:
+  ALGORITHM: "HS256"
+  ACCESS_TOKEN_EXPIRE_MINUTES: "60"
+  RATE_LIMIT_PER_MINUTE: "60"
+  REDIS_URL: "redis://redis-service:6379/0"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: elite-scanner-secrets
+  namespace: default
+type: Opaque
+data:
+  # Base64 encoded values for dev verification
+  # postgres_secure_password_1337 -> cG9zdGdyZXNfc2VjdXJlX3Bhc3N3b3JkXzEzMzc=
+  # postgresql://postgres:postgres_secure_password_1337@postgres-service:5432/elite_scanner -> cG9zdGdyZXNxbDovL3Bvc3RncmVzOnBvc3RncmVzX3NlY3VyZV9wYXNzd29yZF8xMzM3QHBvc3RncmVzLXNlcnZpY2U6NTQzMi9lbGl0ZV9zY2FubmVy
+  # super_secure_development_secret_key_987654321 -> c3VwZXJfc2VjdXJlX2RldmVsb3BtZW50X3NlY3JldF9rZXlfOTg3NjU0MzIx
+  DATABASE_URL: "cG9zdGdyZXNxbDovL3Bvc3RncmVzOnBvc3RncmVzX3NlY3VyZV9wYXNzd29yZF8xMzM3QHBvc3RncmVzLXNlcnZpY2U6NTQzMi9lbGl0ZV9zY2FubmVy"
+  SECRET_KEY: "c3VwZXJfc2VjdXJlX2RldmVsb3BtZW50X3NlY3JldF9rZXlfOTg3NjU0MzIx"
+  POSTGRES_PASSWORD: "cG9zdGdyZXNfc2VjdXJlX3Bhc3N3b3JkXzEzMzc="
+---
+# Database deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres-deployment
+  namespace: default
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          ports:
+            - containerPort: 5432
+          env:
+            - name: POSTGRES_USER
+              value: "postgres"
+            - name: POSTGRES_DB
+              value: "elite_scanner"
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: elite-scanner-secrets
+                  key: POSTGRES_PASSWORD
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres-service
+  namespace: default
+spec:
+  ports:
+    - port: 5432
+  selector:
+    app: postgres
+---
+# Redis Queue Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis-deployment
+  namespace: default
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: redis
+  template:
+    metadata:
+      labels:
+        app: redis
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          ports:
+            - containerPort: 6379
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-service
+  namespace: default
+spec:
+  ports:
+    - port: 6379
+  selector:
+    app: redis
+---
+# Backend API Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend-deployment
+  namespace: default
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: backend
+  template:
+    metadata:
+      labels:
+        app: backend
+    spec:
+      containers:
+        - name: backend
+          image: elite-scanner-backend:latest
+          imagePullPolicy: Never
+          ports:
+            - containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: elite-scanner-config
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: elite-scanner-secrets
+                  key: DATABASE_URL
+            - name: SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: elite-scanner-secrets
+                  key: SECRET_KEY
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend-service
+  namespace: default
+spec:
+  ports:
+    - port: 8000
+      targetPort: 8000
+  selector:
+    app: backend
+---
+# Celery Asynchronous Worker Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker-deployment
+  namespace: default
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: worker
+  template:
+    metadata:
+      labels:
+        app: worker
+    spec:
+      containers:
+        - name: worker
+          image: elite-scanner-backend:latest
+          imagePullPolicy: Never
+          command: ["celery", "-A", "app.celery_app.celery", "worker", "--loglevel=info", "-P", "solo"]
+          envFrom:
+            - configMapRef:
+                name: elite-scanner-config
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: elite-scanner-secrets
+                  key: DATABASE_URL
+            - name: SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: elite-scanner-secrets
+                  key: SECRET_KEY
+---
+# Frontend React App Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend-deployment
+  namespace: default
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: frontend
+  template:
+    metadata:
+      labels:
+        app: frontend
+    spec:
+      containers:
+        - name: frontend
+          image: elite-scanner-frontend:latest
+          imagePullPolicy: Never
+          ports:
+            - containerPort: 5173
+          env:
+            - name: VITE_API_URL
+              value: "http://backend-service:8000"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend-service
+  namespace: default
+spec:
+  ports:
+    - port: 5173
+      targetPort: 5173
+  selector:
+    app: frontend
+  type: LoadBalancer

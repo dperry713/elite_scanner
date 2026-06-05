@@ -1,0 +1,113 @@
+version: '3.8'
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: elite_scanner_db
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres_secure_password_1337
+      POSTGRES_DB: elite_scanner
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: elite_scanner_redis
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    container_name: elite_scanner_backend
+    volumes:
+      - ./backend:/workspace/backend
+      - ./scripts:/workspace/scripts
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=postgresql://postgres:postgres_secure_password_1337@db:5432/elite_scanner
+      - REDIS_URL=redis://redis:6379/0
+      - SECRET_KEY=super_secure_development_secret_key_987654321
+      - ALGORITHM=HS256
+      - ACCESS_TOKEN_EXPIRE_MINUTES=60
+      - RATE_LIMIT_PER_MINUTE=60
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  celery_worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    container_name: elite_scanner_worker
+    command: celery -A app.celery_app.celery worker --loglevel=info -P solo
+    volumes:
+      - ./backend:/workspace/backend
+      - ./scripts:/workspace/scripts
+    environment:
+      - DATABASE_URL=postgresql://postgres:postgres_secure_password_1337@db:5432/elite_scanner
+      - REDIS_URL=redis://redis:6379/0
+      - SECRET_KEY=super_secure_development_secret_key_987654321
+      - ALGORITHM=HS256
+      - ACCESS_TOKEN_EXPIRE_MINUTES=60
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  celery_beat:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    container_name: elite_scanner_beat
+    command: celery -A app.celery_app.celery beat --loglevel=info
+    volumes:
+      - ./backend:/workspace/backend
+      - ./scripts:/workspace/scripts
+    environment:
+      - DATABASE_URL=postgresql://postgres:postgres_secure_password_1337@db:5432/elite_scanner
+      - REDIS_URL=redis://redis:6379/0
+      - SECRET_KEY=super_secure_development_secret_key_987654321
+      - ALGORITHM=HS256
+      - ACCESS_TOKEN_EXPIRE_MINUTES=60
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    container_name: elite_scanner_frontend
+    volumes:
+      - ./frontend:/workspace
+      - /workspace/node_modules
+    ports:
+      - "5173:5173"
+    environment:
+      - VITE_API_URL=http://localhost:8000
+    depends_on:
+      - backend
+
+volumes:
+  pgdata:
